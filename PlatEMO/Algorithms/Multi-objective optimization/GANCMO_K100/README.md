@@ -1,6 +1,6 @@
 # GANCMO_K100：每方向 K=100 的候选数量实验
 
-从当前 GANCMO 主线完整复制；除类名、函数名及错误标识的版本前缀外，唯一代码差异为 `GANCMO_K100Settings.m` 中的 `candidateCount=100*referenceCount`。2026-11-23 主线改为K=100后，本版本与主线K相同；K=50没有单独版本（如需IGD对照须另建）。
+本版本与 GANCMO 主线同为 K=100。统一版本前缀后，11 个 MATLAB 源文件逐字节一致。K=50 的独立对照见 [GANCMO_K50](../GANCMO_K50/README.md)。
 
 端点损失权重50、任一配对局部球、最近F排序、有数据方向优先、Critic排序、去重、训练、检测、种群选择和FE预算均保持主线实现。K=1同样执行候选筛选；不恢复历史的单候选直接评价分支。
 
@@ -14,4 +14,4 @@ A = GANCMO_K100('parameter',{1},'save',-1,'outputFcn',@(varargin)[]);
 A.Solve(P); % P为已创建的问题对象；DE模式改为parameter={2}
 ```
 
-实现差异和短程验证记录见 `Experiments/GANCMO_KVariants_20261107`。短程验证不代表完整基准实验或IGD性能结果。
+历史实现差异和短程验证记录出自 `Experiments/GANCMO_KVariants_20261107`（历史本地目录，不在本仓库中）；2026-12-02 同步提速主线后的源码核对与短程验证见本地证据（不在仓库中）：`outputs/gancmo_speed_20261201/landing/k_variants_smoke.csv`。短程验证不代表完整基准实验或IGD性能结果。

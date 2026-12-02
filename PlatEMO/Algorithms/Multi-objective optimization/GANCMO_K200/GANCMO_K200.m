@@ -50,10 +50,8 @@ classdef GANCMO_K200 < ALGORITHM
                 budget = min(batch,max(0,Problem.maxFE-beforeFE));
                 n1 = min(Problem.N,ceil(budget/2)); n2 = min(Problem.N,floor(budget/2));
                 [~,quota] = GANCMO_K200Control(beforeFE,initialFE,Problem.maxFE,n1);
-                Data = GANCMO_K200Archive.training(Archive,W,Scale,Problem);
-                % Representatives reuse the same normalized endpoints.
-                GuideData = struct('xF',Data.xF(Guide,:), ...
-                    'ref',Data.ref(Guide),'count',numel(Guide));
+                Data = GANCMO_K200Archive.endpoints(Archive,size(W,1),Problem);
+                GuideData = struct('ref',Data.ref(Guide));
                 q = zeros(0,Problem.D);
                 due = isempty(Model);
                 if ~due
@@ -63,6 +61,7 @@ classdef GANCMO_K200 < ALGORITHM
                     useCGAN = false; beforeG = 0;
                     if ~isempty(Model); beforeG = Model.iterG; end
                     if quota>0
+                        Data = GANCMO_K200Archive.training(Archive,W,Scale,Problem);
                         scope = streamScope(trainStream); %#ok<NASGU>
                         Model = GANCMO_K200Model.train(Model,Data,Problem.D,S);
                         clear scope;

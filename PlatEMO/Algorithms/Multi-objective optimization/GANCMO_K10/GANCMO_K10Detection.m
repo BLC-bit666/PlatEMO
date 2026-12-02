@@ -6,7 +6,7 @@ function [State,triggered,delta,threshold] = GANCMO_K10Detection(State,Data,Prev
     if ~validPoints(Data) || ~validPoints(Previous); return; end
     current = (Data.xF+Data.xI)/2;
     previous = (Previous.xF+Previous.xI)/2;
-    delta = mean(sqrt(min(pdist2(current,previous,'squaredeuclidean'),[],2)));
+    delta = nearestMotion(current,previous);
     if ~isfinite(delta); return; end
     if isempty(State)
         State = initialize(Previous,referenceCount);
@@ -18,8 +18,7 @@ function [State,triggered,delta,threshold] = GANCMO_K10Detection(State,Data,Prev
             return;
         end
     end
-    threshold = State.theta;
-    motion = mean(sqrt(min(pdist2(current,State.previous,'squaredeuclidean'),[],2)));
+    motion = nearestMotion(current,State.previous);
     State.previous = current;
     % Zero scores are observed; zero local motion does not lower the scale.
     if isfinite(motion) && motion>0
@@ -33,6 +32,14 @@ function [State,triggered,delta,threshold] = GANCMO_K10Detection(State,Data,Prev
     end
     threshold = State.theta;
     triggered = abs(delta)>threshold;
+end
+
+function motion = nearestMotion(current,previous)
+    if isequal(current,previous) && all(isfinite(current),'all')
+        motion=0;
+    else
+        motion=mean(sqrt(min(pdist2(current,previous,'squaredeuclidean'),[],2)));
+    end
 end
 
 function State = initialize(Data,referenceCount)

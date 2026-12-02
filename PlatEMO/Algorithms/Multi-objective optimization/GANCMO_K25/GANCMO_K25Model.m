@@ -6,7 +6,7 @@ classdef GANCMO_K25Model
             if numel(unique(Data.ref))<S.minimumDirections; return; end
             if isempty(Data.xF) || isempty(Data.xI) || ~all(isfinite([Data.xF;Data.xI]),'all'); return; end
             Previous = Model; initial = isempty(Model);
-            if isempty(Model)
+            if initial
                 C = size(Data.cF,2);
                 Model = struct('lastData',[],'settings',S, ...
                     'avgG',[],'avgSqG',[],'avgC',[],'avgSqC',[],'iterG',0,'iterC',0);
@@ -27,11 +27,11 @@ classdef GANCMO_K25Model
                 % Network topology stays fixed. Reuse parameter cells during this
                 % event instead of traversing network layers at every Adam step.
                 State = Model;
-                State.netG = Model.netG.Learnables.Value;
-                State.netC = Model.netC.Learnables.Value;
+                State.netG = numericValues(Model.netG.Learnables);
+                State.netC = numericValues(Model.netC.Learnables);
                 for field = {'avgG','avgSqG','avgC','avgSqC'}
                     if ~isempty(State.(field{1}))
-                        State.(field{1}) = State.(field{1}).Value;
+                        State.(field{1}) = numericValues(State.(field{1}));
                     end
                 end
                 % Both networks use the same fixed rate in every training event.
@@ -40,19 +40,22 @@ classdef GANCMO_K25Model
                     batches = epochBatches(Training);
                     for batch = 1:Training.batchesPerEpoch
                         idx = batches{batch}; weights = Training.batchWeights{batch};
+                        Real = Training.real(:,idx);
+                        Cond = Training.conditions(:,idx);
                         for critic = 1:S.criticSteps
-                            State = updateCritic(State,Training,idx,weights,rate);
+                            State = updateCritic(State,Real,Cond,weights,rate);
                         end
-                        State = updateGenerator(State,Training,idx,weights,rate);
+                        State = updateGenerator(State,Training,idx,Cond,weights,rate);
                     end
                 end
                 assertFinite(State.netG); assertFinite(State.netC);
-                Model.netG.Learnables.Value = State.netG;
-                Model.netC.Learnables.Value = State.netC;
+                Model.netG.Learnables.Value = cellfun(@dlarray,State.netG,'UniformOutput',false);
+                Model.netC.Learnables.Value = cellfun(@dlarray,State.netC,'UniformOutput',false);
                 for field = {'avgG','avgSqG','avgC','avgSqC'}
                     if endsWith(field{1},'G'); values=Model.netG.Learnables;
                     else; values=Model.netC.Learnables; end
-                    values.Value=State.(field{1}); Model.(field{1})=values;
+                    values.Value=cellfun(@dlarray,State.(field{1}),'UniformOutput',false);
+                    Model.(field{1})=values;
                 end
                 Model.iterG=State.iterG; Model.iterC=State.iterC;
             catch err
@@ -76,9 +79,8 @@ classdef GANCMO_K25Model
                     'GANCMO_K25:BadQueryNoise','Expected one finite D-dimensional noise row per condition.');
             end
             Conditions = encodeConditions(double(Conditions));
-            generated = generatorForward(Model.netG.Learnables.Value,dlarray(single(Noise'),'CB'), ...
-                dlarray(single(double(Conditions)'),'CB'));
-            normalized = (double(extractdata(generated))'+1)/2;
+            generated = generatorForward(numericValues(Model.netG.Learnables),single(Noise'),single(Conditions'));
+            normalized = (double(generated)'+1)/2;
             normalized = min(1,max(0,normalized));
             Dec = double(Problem.lower)+normalized.*(double(Problem.upper)-double(Problem.lower));
         end
@@ -92,43 +94,57 @@ classdef GANCMO_K25Model
             if isempty(Dec); Scores = zeros(0,1); return; end
             span = double(Problem.upper)-double(Problem.lower); span(span<=eps) = 1;
             normalized = (double(Dec)-double(Problem.lower))./span;
-            input = dlarray(single([2*normalized-1,Conditions]'),'CB');
-            Scores = double(extractdata(criticForward(Model.netC.Learnables.Value,input)))';
+            input = single([2*normalized-1,Conditions]');
+            V=numericValues(Model.netC.Learnables);
+            hidden=V{1}*input+V{2};
+            Scores = double(V{3}*max(hidden*.2,hidden)+V{4})';
         end
     end
 end
 
 function assertFinite(values)
-    if ~all(cellfun(@(x)all(isfinite(extractdata(x)),'all'),values))
-        error('GANCMO_K25:NonfiniteTraining','Nonfinite network gradients or parameters.');
+    for k = 1:numel(values)
+        if ~all(isfinite(values{k}),'all')
+            error('GANCMO_K25:NonfiniteTraining','Nonfinite network gradients or parameters.');
+        end
     end
 end
 
-function Model = updateCritic(Model,T,idx,weights,rate)
-    Real = T.real(:,idx); Cond = T.conditions(:,idx); n = numel(idx);
-    Z = single(Model.settings.noiseSigma*randn(size(T.real,1),n)); dlCond = dlarray(Cond,'CB');
-    fake = extractdata(generatorForward(Model.netG,dlarray(Z,'CB'),dlCond));
-    epsilon = rand(1,n,'single'); hat = epsilon.*Real+(1-epsilon).*fake;
-    % Differentiate only the critic parameters and interpolated decisions.
-    evaluate = @(netC,dlHat) criticGradients(netC,dlarray(Real,'CB'),dlCond, ...
-        fake,dlHat,weights,single(10));
-    gradients = dlfeval(evaluate,Model.netC,dlarray(hat,'CB'));
-    assertFinite(gradients); Model.iterC = Model.iterC+1;
-    [Model.netC,Model.avgC,Model.avgSqC] = adamupdate(Model.netC,gradients, ...
-        Model.avgC,Model.avgSqC,Model.iterC,rate,0,.9);
+function values = numericValues(learnables)
+    values=cellfun(@extractdata,learnables.Value,'UniformOutput',false);
 end
 
-function Model = updateGenerator(Model,T,idx,weights,rate)
-    C = dlarray(T.conditions(:,idx),'CB');
-    Z = dlarray(single(Model.settings.noiseSigma*randn(size(T.real,1),numel(idx))),'CB');
-    % Critic parameters, sampled inputs and training pools are constants
-    % during a G update. Their values still enter the same forward/loss.
-    evaluate = @(netG) generatorGradients(netG,Model.netC,C,Z, ...
-        T,idx,weights,Model.settings.endpointWeight);
-    gradients=dlfeval(evaluate,Model.netG);
-    assertFinite(gradients); Model.iterG = Model.iterG+1;
-    [Model.netG,Model.avgG,Model.avgSqG] = adamupdate(Model.netG,gradients, ...
-        Model.avgG,Model.avgSqG,Model.iterG,rate,0,.9);
+function Model = updateCritic(Model,Real,Cond,weights,rate)
+    n=size(Real,2);
+    Z=single(Model.settings.noiseSigma*randn(size(Real,1),n));
+    fake = generatorForward(Model.netG,Z,Cond);
+    epsilon=rand(1,n,'single'); hat=epsilon.*Real+(1-epsilon).*fake;
+    gradients=criticGradients(Model.netC,Real,Cond,fake,hat,weights,single(10));
+    assertFinite(gradients); Model.iterC=Model.iterC+1;
+    [Model.netC,Model.avgC,Model.avgSqC]=adamStep(Model.netC,gradients, ...
+        Model.avgC,Model.avgSqC,Model.iterC,rate);
+end
+
+function Model = updateGenerator(Model,T,idx,Cond,weights,rate)
+    Z=single(Model.settings.noiseSigma*randn(size(T.real,1),numel(idx)));
+    gradients=generatorGradients(Model.netG,Model.netC,Cond,Z,T,idx,weights,Model.settings.endpointWeight);
+    assertFinite(gradients); Model.iterG=Model.iterG+1;
+    [Model.netG,Model.avgG,Model.avgSqG]=adamStep(Model.netG,gradients, ...
+        Model.avgG,Model.avgSqG,Model.iterG,rate);
+end
+
+function [params,avg,avgSq] = adamStep(params,gradients,avg,avgSq,iteration,rate)
+% R2025b bias correction multiplies the rate; epsilon is outside the square root.
+    if isempty(avg)
+        avg=repmat({single(0)},size(params)); avgSq=avg;
+    end
+    step=single(rate*sqrt(1-.9^iteration));
+    for k=1:numel(params)
+        grad=gradients{k};
+        avg{k}=single(0).*avg{k}+grad;
+        avgSq{k}=single(.9).*avgSq{k}+single(.1).*grad.*grad;
+        params{k}=params{k}-step.*(avg{k}./(sqrt(avgSq{k})+single(1e-8)));
+    end
 end
 
 function T = prepareTrainingArrays(Data)
@@ -141,17 +157,17 @@ function T = prepareTrainingArrays(Data)
     % Membership is fixed throughout this training event. Cache it once;
     % retain the original sorted group/row order and every RNG call below.
     T.realDouble = double(T.real);
-    T.sideGroups = {unique(groups(C(:,end)==0)),unique(groups(C(:,end)==1))};
-    T.groupRows = cell(max(groups),1);
-    for group = 1:numel(T.groupRows)
-        T.groupRows{group} = find(groups==group);
+    sideGroups = {unique(groups(C(:,end)==0)),unique(groups(C(:,end)==1))};
+    T.groupSize = accumarray(groups,1);
+    T.poolRows = zeros(max(T.groupSize),numel(T.groupSize));
+    for group = 1:numel(T.groupSize)
+        rows = find(groups==group);
+        T.poolRows(:,group) = rows(end);
+        T.poolRows(1:numel(rows),group) = rows;
     end
-    % A singleton group has exactly one possible nearest target. Reuse the
-    % sampled endpoint directly; retain the original nearest rule otherwise.
-    T.multiGroups=find(cellfun(@numel,T.groupRows)>1);
     T.sideRows={find(C(:,end)==1)',find(C(:,end)==0)'};
     countF=numel(T.sideRows{1}); countI=numel(T.sideRows{2});
-    nominal=2*max(cellfun(@numel,T.sideGroups));
+    nominal=2*max(cellfun(@numel,sideGroups));
     T.batchesPerEpoch=min(ceil((countF+countI)/nominal),min(countF,countI));
     K=T.batchesPerEpoch;
     T.cutsF=floor((0:K)*countF/K); T.cutsI=floor((0:K)*countI/K);
@@ -180,51 +196,66 @@ function batches = epochBatches(T)
     end
 end
 
-function gradients = criticGradients(netC,dlReal,dlCond,fake,dlHat,weights,gpLambda)
-%CRITICGRADIENTS Wasserstein loss plus input gradient penalty.
+function gradients = criticGradients(netC,real,cond,fake,hat,weights,gpLambda)
+% The same affine layer evaluates real, generated and interpolated batches.
+    W1=netC{1}; W2=netC{3}; D=size(fake,1); n=size(fake,2);
+    realX=[real;cond]; fakeX=[fake;cond]; hatX=[hat;cond];
+    pre=W1*[realX,fakeX,hatX]+netC{2};
+    realPre=pre(:,1:n); fakePre=pre(:,n+1:2*n); hatPre=pre(:,2*n+1:end);
+    realSlope=leakySlope(realPre); fakeSlope=leakySlope(fakePre); hatSlope=leakySlope(hatPre);
+    realHidden=max(realPre*.2,realPre); fakeHidden=max(fakePre*.2,fakePre);
+    mass=weights.*single(1/numel(weights));
+    % The input-gradient penalty has zero derivative through the piecewise-constant mask.
+    first=W1(:,1:D); S=W2'.*hatSlope;
+    g=first'*S; r=sqrt(sum(g.^2,1)+single(1e-12));
+    U=g.*((2*gpLambda*mass).*(r-1)./r);
+    % Wasserstein derivatives from the real and fake forwards. Output bias cancels.
+    realAdj=(W2'.*mass).*realSlope; fakeAdj=(W2'.*mass).*fakeSlope;
+    dW1=fakeAdj*fakeX'-realAdj*realX';
+    dW1(:,1:D)=dW1(:,1:D)+S*U';
+    dW2=mass*fakeHidden'-mass*realHidden'+sum((first*U).*hatSlope,2)';
+    gradients={dW1;sum(fakeAdj,2)-sum(realAdj,2);dW2;single(0)};
+end
 
-    dlFake = dlarray(fake,'CB');
-    realScore = criticForward(netC,[dlReal;dlCond]);
-    fakeScore = criticForward(netC,[dlFake;dlCond]);
-    hatScore = criticForward(netC,[dlHat;dlCond]);
-    hatGradient = dlgradient(sum(hatScore,'all'),dlHat, ...
-        'EnableHigherDerivatives',true);
-    gradientNorm = sqrt(sum(hatGradient.^2,1)+single(1e-12));
-    penalty = mean((gradientNorm-1).^2.*weights,'all');
-    loss = mean((fakeScore-realScore).*weights,'all')+gpLambda*penalty;
-    gradients = dlgradient(loss,netC, ...
-        'EnableHigherDerivatives',false);
+function mask = leakySlope(x)
+% MATLAB R2025b leakyrelu uses the negative-branch slope at zero.
+    mask=ones(size(x),'single');
+    mask(x<=0)=single(.2);
 end
 
 function gradients = generatorGradients(netG,netC,C,Z,T,idx,weights,endpointWeight)
-    output = generatorForward(netG,Z,C);
-    loss = -mean(criticForward(netC,[output;C]).*weights,'all');
-    % Singleton condition groups have no nearest-target search to perform.
-    % Multiple endpoints retain the original double-precision distance rule.
-    values=double(extractdata(output))';
-    target=T.real(:,idx); batchGroups=T.groups(idx);
-    for group=reshape(T.multiGroups,1,[])
-        columns=find(batchGroups==group);
-        if isempty(columns); continue; end
-        rows=T.groupRows{group};
-        [~,nearest]=min(pdist2(values(columns,:),T.realDouble(:,rows)'),[],2);
-        target(:,columns)=T.real(:,rows(nearest));
-    end
-    distance=sqrt(mean((output-dlarray(target,'CB')).^2,1)+single(1e-8));
-    loss=loss+single(endpointWeight)*mean(distance.*weights,'all');
-    gradients=dlgradient(loss,netG,'EnableHigherDerivatives',false);
+    input=[Z;C]; pre=netG{1}*input+netG{2}; hidden=sin(pre);
+    output=netG{3}*hidden+netG{4};
+    criticPre=netC{1}*[output;C]+netC{2};
+    nearest=nearestRows(T,idx,output);
+    target=T.real(:,nearest);
+    residual=output-target; D=size(output,1);
+    distance=sqrt(mean(residual.^2,1)+single(1e-8));
+    mass=weights.*single(1/numel(weights));
+    % Generator derivatives of the weighted negative critic score and endpoint RMS.
+    criticAdj=(netC{3}'.*(-mass)).*leakySlope(criticPre);
+    outputAdj=netC{1}(:,1:D)'*criticAdj+residual.*((single(endpointWeight)*mass)./(single(D)*distance));
+    hiddenAdj=(netG{3}'*outputAdj).*cos(pre);
+    gradients={hiddenAdj*input';sum(hiddenAdj,2);outputAdj*hidden';sum(outputAdj,2)};
 end
 
-function output = generatorForward(V,dlZ,dlC)
-% Cache only the forward primitives; gradient/loss evaluation is unchanged.
-    persistent forward
-    if isempty(forward); forward=dlaccelerate(@generatorEvaluation); end
-    output=forward(V,dlZ,dlC);
+function nearest = nearestRows(T,idx,output)
+% The last endpoint pads shorter groups; a distance tie retains the first row.
+    nearest=reshape(idx,1,[]);
+    groups=T.groups(idx); sizes=T.groupSize(groups);
+    columns=find(sizes>1);
+    if isempty(columns); return; end
+    width=max(sizes(columns)); D=size(T.real,1);
+    rows=T.poolRows(1:width,groups(columns));
+    endpoints=reshape(T.realDouble(:,rows),D,width,[]);
+    query=reshape(double(output(:,columns)),D,1,[]);
+    distance=reshape(sqrt(sum((endpoints-query).^2,1)),width,[]);
+    [~,local]=min(distance,[],1);
+    nearest(columns)=rows(local+(0:numel(columns)-1)*width);
 end
 
-function output = generatorEvaluation(V,dlZ,dlC)
-% Noise and condition jointly enter the learned nonlinear hidden layer.
-    output=fullyconnect(sin(fullyconnect([dlZ;dlC],V{1},V{2})),V{3},V{4});
+function output = generatorForward(V,Z,C)
+    output=V{3}*sin(V{1}*[Z;C]+V{2})+V{4};
 end
 
 function netG = createGenerator(C,D,S)
@@ -251,15 +282,4 @@ function netC = createCritic(inputDim,hidden)
         leakyReluLayer(.2,'Name','pair_guide_c_lrelu1'); ...
         fullyConnectedLayer(1,'Name','pair_guide_c_out')];
     netC=dlnetwork(layerGraph(layers));
-end
-
-function output = criticForward(V,X)
-    persistent forward
-    if isempty(forward); forward=dlaccelerate(@criticEvaluation); end
-    output=forward(V,X);
-end
-
-function output = criticEvaluation(V,X)
-% Same fully connected / leaky ReLU primitives, without graph dispatch.
-    output=fullyconnect(leakyrelu(fullyconnect(X,V{1},V{2}),.2),V{3},V{4});
 end

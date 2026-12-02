@@ -10,43 +10,46 @@ classdef GANCMO_V4Archive
             [fx,fy]=uniqueEndpoints([fx;Archive.xf],[fy;Archive.yf],Problem);
             [ix,iy]=uniqueEndpoints([ix;Archive.xi],[iy;Archive.yi],Problem);
             fronts=zeros(0,1);
-            if ~isempty(fy); fronts=reshape(NDSort(fy,inf),[],1); end
+            if ~isempty(fy); fronts=reshape(NDSort(fy,1),[],1); end
             validF=fronts==1;
             validI=~dominatedByAny(iy,fy(fronts==1,:),Scale,1e-12);
             frefs=GANCMO_V4Reference(fy,W,Scale); irefs=GANCMO_V4Reference(iy,W,Scale);
             % Each F receives one nearest legal I under the current origin.
             % Sorted endpoints resolve exact ties without old-pair preference.
-            eligibleF=find(validF); count=numel(eligibleF); Candidate=emptyArchive(Problem.D,Problem.M);
+            eligibleF=find(validF); count=numel(eligibleF);
             Candidate.ref=zeros(count,1);
-            Candidate.xf=zeros(count,Problem.D); Candidate.xi=zeros(count,Problem.D);
-            Candidate.yf=zeros(count,Problem.M); Candidate.yi=zeros(count,Problem.M);
+            Candidate.xf=zeros(count,Problem.D); Candidate.yf=zeros(count,Problem.M);
+            Candidate.xi=zeros(count,Problem.D); Candidate.yi=zeros(count,Problem.M);
             used=false(count,1);
             % Legal I membership is shared by all F endpoints on this ray.
             % Rebuild this lookup on every archive update under the current Z.
-            localByRef=cell(size(W,1),1);
             for ref=reshape(unique(frefs(eligibleF)),1,[])
-                localByRef{ref}=find(neighbors(ref,irefs)' & validI);
-            end
-            for k=1:count
-                f=eligibleF(k); ref=frefs(f);
-                local=localByRef{ref};
-                decisionGap2=sum(((ix(local,:)-fx(f,:))./span).^2,2);
-                local=local(decisionGap2>1e-24);
+                local=find(neighbors(ref,irefs)' & validI);
                 if isempty(local); continue; end
-                objectiveGap2=sum((iy(local,:)-fy(f,:)).^2,2);
-                [~,best]=min(objectiveGap2); i=local(best);
-                Candidate.ref(k)=ref; Candidate.xf(k,:)=fx(f,:); Candidate.yf(k,:)=fy(f,:);
-                Candidate.xi(k,:)=ix(i,:); Candidate.yi(k,:)=iy(i,:);
-                used(k)=true;
+                slots=find(frefs(eligibleF)==ref); fs=eligibleF(slots);
+                % Keep the original sum over decision/objective columns and sorted I order.
+                decisionGap2=sum(((ix(local,:)-permute(fx(fs,:),[3 2 1]))./span).^2,2);
+                legal=reshape(decisionGap2>1e-24,numel(local),[]);
+                usable=any(legal,1); slots=slots(usable); fs=fs(usable);
+                if isempty(slots); continue; end
+                gaps=reshape(sum((iy(local,:)-permute(fy(fs,:),[3 2 1])).^2,2),numel(local),[]);
+                legal=legal(:,usable); gaps(~legal)=Inf;
+                [gap,best]=min(gaps,[],1);
+                if any(isinf(gap))
+                    [~,best(isinf(gap))]=max(legal(:,isinf(gap)),[],1);
+                end
+                nearest=local(best);
+                Candidate.ref(slots)=ref; Candidate.xf(slots,:)=fx(fs,:); Candidate.yf(slots,:)=fy(fs,:);
+                Candidate.xi(slots,:)=ix(nearest,:); Candidate.yi(slots,:)=iy(nearest,:); used(slots)=true;
             end
             Candidate=subsetArchive(Candidate,find(used));
             [Archive,Guide]=retainCapacity(Candidate,W,Scale,Problem);
         end
 
-        function Data = training(Archive,W,Scale,Problem)
+        function [Data,rows] = endpoints(Archive,referenceCount,Problem)
             rows=(1:numel(Archive.ref))';
             legal=all(isfinite(Archive.xf(rows,:)),2) & all(isfinite(Archive.xi(rows,:)),2) & ...
-                Archive.ref(rows,:)>=1 & Archive.ref(rows,:)<=size(W,1);
+                Archive.ref(rows,:)>=1 & Archive.ref(rows,:)<=referenceCount;
             rows=rows(legal);
             % All valid stored pairs participate in training.
             Data = struct('xF',zeros(0,Problem.D),'xI',zeros(0,Problem.D), ...
@@ -56,6 +59,12 @@ classdef GANCMO_V4Archive
                 lower = double(Problem.lower); span = decisionSpan(Problem);
                 Data.xF = (Archive.xf(rows,:)-lower)./span;
                 Data.xI = (Archive.xi(rows,:)-lower)./span;
+            end
+        end
+
+        function Data = training(Archive,W,Scale,Problem)
+            [Data,rows]=GANCMO_V4Archive.endpoints(Archive,size(W,1),Problem);
+            if ~isempty(rows)
                 refF = GANCMO_V4Reference(Archive.yf(rows,:),W,Scale);
                 refI = GANCMO_V4Reference(Archive.yi(rows,:),W,Scale);
                 Data.cF = [double(W(refF,:)),ones(Data.count,1)];
@@ -204,10 +213,8 @@ function dominated = dominatedByAny(Y,Candidates,Scale,tolerance)
     end
     Yn = normalizeObjectives(Y,Scale);
     Cn = normalizeObjectives(Candidates,Scale);
-    for row = 1 : size(Yn,1)
-        dominated(row) = any(all(Cn <= Yn(row,:)+tolerance,2) & ...
-            any(Cn < Yn(row,:)-tolerance,2));
-    end
+    right=permute(Yn,[3 2 1]);
+    dominated=reshape(any(all(Cn<=right+tolerance,2) & any(Cn<right-tolerance,2),1),[],1);
 end
 
 function Yn = normalizeObjectives(Y,Scale)

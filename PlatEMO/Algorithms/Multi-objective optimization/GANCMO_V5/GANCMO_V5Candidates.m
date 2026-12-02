@@ -38,17 +38,9 @@ function Dec = GANCMO_V5Candidates(Model,Archive,W,P1,P2,Problem,quota,S,GuideDa
     directionOrder = [paired,unpaired];
     directionOrder = directionOrder(directionQuota(directionOrder)>0);
     activeCount = numel(directionOrder);
-    if GuideData.count>0
-        % One ball per retained pair of this direction, with the F/I segment
-        % as diameter; the F endpoints are the ranking references.
-        Mid = cell(directionCount,1); Rad = Mid; Fr = Mid;
-        for ref = reshape(GuideData.ref,1,[])
-            rows = Archive.ref==ref;
-            XF = (double(Archive.xf(rows,:))-Problem.lower)./span;
-            XI = (double(Archive.xi(rows,:))-Problem.lower)./span;
-            Mid{ref} = (XF+XI)/2; Rad{ref} = vecnorm(XF-XI,2,2)'/2; Fr{ref} = XF;
-        end
-    end
+    Mid = cell(directionCount,1); Rad = Mid; Fr = Mid;
+    [~,slotOrder]=sort(refs);
+    slotsByDir=mat2cell(slotOrder,accumarray(refs,1,[directionCount,1]),1);
     Dec = zeros(quota,Problem.D); selected = zeros(quota,Problem.D);
     count = 0; next = 1; fullBatch = false;
     while count<quota && next<=activeCount
@@ -57,8 +49,11 @@ function Dec = GANCMO_V5Candidates(Model,Archive,W,P1,P2,Problem,quota,S,GuideDa
         last = min(activeCount,next+max(8,quota-count)-1);
         if fullBatch; last = activeCount; end
         directions = directionOrder(next:last); next = last+1;
-        slots = find(ismember(refs,directions));
-        if fullBatch; slots = (1:total)'; end
+        if fullBatch
+            slots = (1:total)';
+        else
+            slots = sort(vertcat(slotsByDir{directions}));
+        end
         if isempty(slots); continue; end
         batchRefs = refs(slots);
         % Tiny matrix products can use a different floating-point reduction.
@@ -71,12 +66,16 @@ function Dec = GANCMO_V5Candidates(Model,Archive,W,P1,P2,Problem,quota,S,GuideDa
         X = min(Problem.upper,max(Problem.lower,X));
         Z = (double(X)-Problem.lower)./span;
         hasPair = pairedDirection(batchRefs);
-        if GuideData.count>0
-            % A candidate qualifies if it lies in the ball of any pair.
-            for ref = reshape(unique(batchRefs(hasPair)),1,[])
-                in = find(hasPair & batchRefs==ref);
-                valid(in) = valid(in) & any(pdist2(Z(in,:),Mid{ref})<=Rad{ref}+1e-12,2);
+        % A candidate qualifies if it lies in the ball of any pair.
+        for ref = reshape(unique(batchRefs(hasPair)),1,[])
+            if isempty(Mid{ref})
+                rows = Archive.ref==ref;
+                XF = (double(Archive.xf(rows,:))-Problem.lower)./span;
+                XI = (double(Archive.xi(rows,:))-Problem.lower)./span;
+                Mid{ref}=(XF+XI)/2; Rad{ref}=vecnorm(XF-XI,2,2)'/2; Fr{ref}=XF;
             end
+            in = find(hasPair & batchRefs==ref);
+            valid(in) = valid(in) & any(pdist2(Z(in,:),Mid{ref})<=Rad{ref}+1e-12,2);
         end
         if ~isempty(base)
             % Rejected ball/nonfinite rows cannot become valid again.
