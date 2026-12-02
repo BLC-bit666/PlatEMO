@@ -6,7 +6,7 @@
 
 - 主线：`Algorithms/Multi-objective optimization/GANCMO/`，入口 `GANCMO.m`，共 11 个 `.m`。固定参数只在 `GANCMOSettings.m` 中定义。当前 K=100，端点损失权重为 50（2026-11-23 用户确认）。
 - 唯一公开参数是 `type`：1 为 GA（默认），2 为 DE。不增加其他外部参数、实验开关或诊断分支。
-- `GANCMO_IGD` 沿用主线，每 `50*N` 个 FE 将 P1 的代数、FE 和原生 IGD 记入 `metric.IGD_history`。
+- `GANCMO_IGD`、`NAEMT_IGD`、`IMTCMO_IGD`、`MCCMO_IGD`、`EADMMMOEAD_IGD`、`DRMCMO_IGD` 每跨过 `50*popSize` 个 FE，在 `NotTerminated` 前将输出种群的代数、实际 FE 和原生 IGD 记入 `metric.IGD_history`。步长按实验设定的 `popSize`（入口 `Problem.N`）计算，独立于算法内部调整后的种群规模。六者均适用于固定 FE 预算、`maxRuntime=Inf` 且 `CalMetric` 只读的问题，不适用于 `EvoXBench` 等有状态问题。
 - 消融版本 `GANCMO_V1`–`V5` 和 K 变体 `GANCMO_K1/K10/K25/K50/K100/K150/K200` 各占一个同级目录，自包含，使用各自前缀，不跨版本调用。
   - V1 去掉 G/C 的可行性条件输入，V2 去掉参考方向条件输入，V3 完全关闭 CGAN（只剩所选 GA/DE），V4 只用 F 端点训练，V5 去掉端点损失。
   - K 变体与主线只差 `candidateCount=K*referenceCount`，`GANCMO_K100` 与主线取值相同。
